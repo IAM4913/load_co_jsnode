@@ -36,6 +36,8 @@ export default function LoadCoordinator() {
   const [loads, setLoads] = useState<Load[]>([])
   const [selectedLoad, setSelectedLoad] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'grid' | 'upload' | 'details'>('grid')
+  const [syncing, setSyncing] = useState(false)
+  const [syncMessage, setSyncMessage] = useState<string | null>(null)
   const supabase = createClient()
 
   // Authentication effect
@@ -82,49 +84,16 @@ export default function LoadCoordinator() {
 
     if (error) {
       console.error('Error loading user profile:', error)
-      // Create profile if it doesn't exist (for demo purposes)
-      await createDemoProfile()
+      // NOTE: The profile creation is now handled by a database trigger.
+      // This client-side creation is removed to avoid race conditions and errors.
+      // If a profile is missing, it's a sign of a problem with the trigger.
+      setUserProfile(null) // Explicitly set to null to show loading/error state
     } else {
       setUserProfile(data)
     }
   }
 
-  const createDemoProfile = async () => {
-    if (!user) return
 
-    // Determine organization based on email for demo
-    let organization: 'Willbanks' | 'WSI' | 'Jordan' = 'Willbanks'
-    let role: 'ADMIN' | 'OPERATOR' = 'ADMIN'
-    let location_filter = null
-    let carrier_filter = null
-
-    if (user.email?.includes('wsi')) {
-      organization = 'WSI'
-      role = 'OPERATOR'
-      location_filter = 'WSI'
-    } else if (user.email?.includes('jordan')) {
-      organization = 'Jordan'
-      role = 'OPERATOR'
-      carrier_filter = 'Jordan'
-    }
-
-    const { data, error } = await supabase
-      .from('user_profiles')
-      .insert({
-        id: user.id,
-        email: user.email!,
-        role,
-        organization,
-        location_filter,
-        carrier_filter
-      })
-      .select()
-      .single()
-
-    if (!error) {
-      setUserProfile(data)
-    }
-  }
 
   const loadData = async () => {
     if (!userProfile) return
@@ -192,6 +161,30 @@ export default function LoadCoordinator() {
     setLoads([])
   }
 
+  const runSync = async () => {
+    if (!user) return
+    setSyncing(true)
+    setSyncMessage(null)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) throw new Error('No auth token')
+      const res = await fetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${token}` }
+      })
+      const json = await res.json()
+      if (!res.ok) throw new Error(json.error || 'Sync failed')
+      setSyncMessage(`Synced ${json.loads_upserted} loads`)
+      await loadData()
+    } catch (e: any) {
+      setSyncMessage(e.message)
+    } finally {
+      setSyncing(false)
+      setTimeout(() => setSyncMessage(null), 7000)
+    }
+  }
+
   // Show auth UI if not logged in
   if (!user) {
     return (
@@ -256,13 +249,29 @@ export default function LoadCoordinator() {
                 {userProfile.role} • {user.email}
               </p>
             </div>
-            <button
-              onClick={handleLogout}
-              className="bg-white text-gray-700 px-4 py-2 rounded-md hover:bg-gray-100 transition-colors"
-            >
-              Logout
-            </button>
+            <div className="flex items-center gap-3">
+              {userProfile.role === 'ADMIN' && (
+                <button
+                  onClick={runSync}
+                  disabled={syncing}
+                  className="bg-white text-gray-700 px-4 py-2 rounded-md hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {syncing ? 'Syncing...' : 'Sync Now'}
+                </button>
+              )}
+              <button
+                onClick={handleLogout}
+                className="bg-white text-gray-700 px-4 py-2 rounded-md hover:bg-gray-100 transition-colors"
+              >
+                Logout
+              </button>
+            </div>
           </div>
+          {syncMessage && (
+            <div className="mb-2 text-sm bg-white/20 rounded px-3 py-1">
+              {syncMessage}
+            </div>
+          )}
         </div>
       </header>
 
